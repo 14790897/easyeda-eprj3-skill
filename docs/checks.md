@@ -173,7 +173,7 @@ not mean the 3D bodies do not collide).
 
 ```bash
 node scripts/padcheck.js --dir <p> [--pcb <title|file>] [--json] [--strict]
-node scripts/audit3d.js  --dir <p> [--pcb <title|file>] [--freecad <path>] [--strict] [--json]
+node scripts/audit3d.js  --dir <p> [--pcb <title|file>] [--out-dir <dir>] [--strict] [--json]
 ```
 
 ### `padcheck.js` — true-polygon pad/via/hole/mask/body gate
@@ -204,21 +204,43 @@ cutout edge is an error/warning. This is needed for parts that hang through the
 board (e.g. a relief slot for the 0402 parts on the underside of an ESP32-S3
 SuperMini module).
 
-### `audit3d.js` — STEP component-body collision gate
+### `audit3d.js` — 3D component-body collision gate (pure Node)
 
-Exports the PCB STEP through the client (`pcb_ManufactureData.get3DFile`) and
-runs `scripts/audit3d.py` with FreeCAD (`freecadcmd`; override with
-`--freecad`). It maps STEP solids to designators by component position, reports
-missing 3D models, then does AABB pre-filter + exact `BRepAlgoAPI_Common` for
-every component pair.
+Asks the client for an OBJ export of the component models
+(`pcb_ManufactureData.get3DFile('…','obj',['Component Model'],'Parts')`). The
+client tessellates STEP *and* OBJ models into that mesh, so one export covers
+every modelled part. Everything after the export runs in Node — no Python, no
+FreeCAD, no external tool.
 
-- **Error**: a component has no 3D solid; or exact intersection volume > 0.001 mm³.
-- **Warning**: height anomaly, part outside the board, or unmapped solid; `--strict` makes these fail too.
-- If FreeCAD is not installed, the command still writes `board.step` and
-  `pads.json` under `<project>/.tmp/audit3d/` and exits 2.
+The merged mesh is welded and split into connected solids, and each solid is
+mapped back to a designator through its component's pad rectangle (closest pad
+rectangle wins, with the component origin and board side as tie-breakers; a
+component may own several solids — body, pins, shield). Then:
 
-This is what catches #30. It is not a substitute for a full mechanical assembly
-check (cover, chassis, screws); it checks the PCB's own component models.
+- a 3D AABB reject, followed by triangle-pair crossing tests on the exact
+  tessellated meshes;
+- a voxel estimate of the shared volume in the overlap region, so parts that
+  merely touch (zero-volume contact) do not fail the board.
+
+| Code | Level | Meaning |
+| --- | --- | --- |
+| `NO_3D_MODEL` | error | a component has no exported 3D solid (no model bound, or the client could not resolve it) |
+| `INTERSECTION` | error | two component bodies share volume > 0.001 mm³; reports pair + approximate volume |
+| `TOUCH` | warn | bodies intersect but the estimated volume is below the error threshold (usually designed contact) |
+| `HEIGHT` | warn | a part's body does not sit on its board side (gap < −0.05 mm or > 0.8 mm) |
+| `OUT_OF_BOARD` | warn | a part's body extends past the board bounding box |
+| `UNMAPPED` | warn | a standalone solid closer than 4 mm to no component pad rectangle |
+
+`--strict` makes the warnings fail too. Exit codes: 0 passes, 1 the gate fails,
+2 the export or parse could not run. `board.obj`, `components.json` and
+`report.json` are written under `<project>/.tmp/audit3d/` (or `--out-dir`).
+
+The volume is a mesh-voxel estimate (cell 0.04–0.25 mm), so it is reported as
+`~x.xxx mm³`; the pair and the failure decision are exact for the tessellated
+geometry. Coverage is limited to parts with a 3D model — unmodelled parts fail
+as `NO_3D_MODEL` rather than being skipped silently. This is what catches #30.
+It is not a substitute for a full mechanical assembly check (cover, chassis,
+screws); it checks the PCB's own component models.
 
 ## Netlist — `netcheck.js` (schematic ↔ PCB)
 
